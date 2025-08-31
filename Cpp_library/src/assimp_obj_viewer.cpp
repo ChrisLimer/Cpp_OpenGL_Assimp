@@ -289,19 +289,12 @@ private:
             loadMaterialTexture(material, aiTextureType_OPACITY, "texture_opacity", false, m.textures);
 
             // Fallback to MTL Kd and Ns if no textures
-            // aiColor3D kd(0.8f, 0.8f, 0.8f);
-            aiColor3D kd(0.1f, 0.1f, 0.1f);
+            aiColor3D kd(0.8f, 0.8f, 0.8f);
             if(material->Get(AI_MATKEY_COLOR_DIFFUSE, kd) == AI_SUCCESS)
                 m.baseColor = glm::vec3(kd.r, kd.g, kd.b);
             float Ns = 64.0f;
             if(material->Get(AI_MATKEY_SHININESS, Ns) == AI_SUCCESS)
                 m.shininess = Ns;
-
-            aiString nm; material->Get(AI_MATKEY_NAME, nm);
-            aiColor3D kd_(0.8f,0.8f,0.8f); material->Get(AI_MATKEY_COLOR_DIFFUSE, kd_);
-            float Ns_=0.f; material->Get(AI_MATKEY_SHININESS, Ns_);
-            std::cerr << "Material '" << nm.C_Str() << "'  Kd_=("
-                    << kd_.r << "," << kd_.g << "," << kd_.b << ")  Ns_=" << Ns_ << "\n";
         }
 
         m.setup();
@@ -327,7 +320,7 @@ private:
 
 // --------------------------- Orbit camera & input ---------------------------
 static int gWidth=1280, gHeight=720;
-static bool gRotating=false; static double gLastX=0.0, gLastY=0.0; 
+static bool gRotating=false; static bool gPanning=false; static double gLastX=0.0, gLastY=0.0; static double gPanLastX=0.0, gPanLastY=0.0; 
 static float gYawDeg = -90.0f, gPitchDeg = -20.0f; // azimuth, elevation
 static float gRadius = 3.0f; static glm::vec3 gTarget(0.0f);
 
@@ -335,17 +328,39 @@ static void framebuffer_size_callback(GLFWwindow*, int w, int h){
     gWidth = w; gHeight = h; glViewport(0,0,w,h);
 }
 static void mouse_button_callback(GLFWwindow* win, int button, int action, int mods){
-    (void)win; (void)mods;
+    (void)mods;
     if(button==GLFW_MOUSE_BUTTON_LEFT){
         if(action==GLFW_PRESS){ gRotating=true; glfwGetCursorPos(win, &gLastX, &gLastY); }
         else if(action==GLFW_RELEASE){ gRotating=false; }
+    } else if(button==GLFW_MOUSE_BUTTON_MIDDLE){
+        if(action==GLFW_PRESS){ gPanning=true; glfwGetCursorPos(win, &gPanLastX, &gPanLastY); }
+        else if(action==GLFW_RELEASE){ gPanning=false; }
+        else if(action==GLFW_RELEASE){ gRotating=false; }
     }
 }
+
 static void cursor_pos_callback(GLFWwindow* win, double x, double y){
-    (void)win; if(!gRotating) return; double dx = x - gLastX; double dy = y - gLastY; gLastX=x; gLastY=y;
-    gYawDeg   += (float)dx * 0.3f;
-    gPitchDeg += (float)dy * 0.3f;
-    if(gPitchDeg > 89.0f) gPitchDeg = 89.0f; if(gPitchDeg < -89.0f) gPitchDeg = -89.0f;
+    (void)win;
+    if(gRotating){
+        double dx = x - gLastX; double dy = y - gLastY; gLastX=x; gLastY=y;
+        gYawDeg   += (float)dx * 0.3f;
+        gPitchDeg += (float)dy * 0.3f;
+        if(gPitchDeg > 89.0f) gPitchDeg = 89.0f; if(gPitchDeg < -89.0f) gPitchDeg = -89.0f;
+    }
+    if(gPanning){
+        double dx = x - gPanLastX; double dy = y - gPanLastY; gPanLastX=x; gPanLastY=y;
+        float panSpeed = gRadius * 0.002f; // scale with distance
+        float yaw = glm::radians(gYawDeg);
+        float pitch = glm::radians(gPitchDeg);
+        // vector from target to eye
+        glm::vec3 toEye(cosf(pitch)*cosf(yaw), sinf(pitch), cosf(pitch)*sinf(yaw));
+        glm::vec3 forward = -glm::normalize(toEye); // eye -> target
+        glm::vec3 worldUp(0,1,0);
+        glm::vec3 right = glm::normalize(glm::cross(forward, worldUp));
+        glm::vec3 up    = glm::normalize(glm::cross(right, forward));
+        // Screen-space pan: right = +x, up = -y (invert y since window coords)
+        gTarget += (float)(-dx) * panSpeed * right + (float)(dy) * panSpeed * up;
+    }
 }
 static void scroll_callback(GLFWwindow* win, double xoff, double yoff){
     (void)win; (void)xoff; float factor = 1.0f - (float)yoff * 0.1f; if(factor<0.1f) factor=0.1f; gRadius *= factor; if(gRadius<0.1f) gRadius=0.1f;
@@ -421,8 +436,6 @@ uniform vec3 uLightColor;
 uniform vec3 uViewPos;
 uniform float uShininess; // e.g. 64
 
-uniform float uAmbient; // 0..1
-
 out vec4 FragColor;
 
 void main(){
@@ -451,7 +464,7 @@ void main(){
     float dist = length(uLightPos - fs.posWorld);
     float atten = 1.0 / (1.0 + 0.09*dist + 0.032*dist*dist);
 
-    vec3 color = (kd * (uAmbient + diff) + ks * spec) * uLightColor * atten;
+    vec3 color = (kd * diff + ks * spec) * uLightColor * atten;
     FragColor = vec4(color, alpha);
 }
 )GLSL";
@@ -500,7 +513,7 @@ int main(int argc, char** argv){
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
         // glClearColor(0.08f, 0.09f, 0.10f, 1.0f);
-        glClearColor(0.01f, 0.01f, 0.01f, 1.0f);
+        glClearColor(0.02f, 0.02f, 0.02f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glm::mat4 view = computeView();
@@ -522,9 +535,6 @@ int main(int argc, char** argv){
         glUniform3fv(glGetUniformLocation(program, "uLightColor"), 1, glm::value_ptr(lightColor));
         glUniform3fv(glGetUniformLocation(program, "uViewPos"), 1, glm::value_ptr(camPos));
         glUniform1f(glGetUniformLocation(program, "uShininess"), 64.0f);
-
-        // glUniform1f(glGetUniformLocation(program, "uAmbient"), 0.25f);
-        glUniform1f(glGetUniformLocation(program, "uAmbient"), 0.025f);
 
         model.draw(program);
 
